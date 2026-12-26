@@ -34,6 +34,13 @@ button:disabled{opacity:.5;cursor:default}
 form{display:flex;gap:8px;align-items:flex-end;background:var(--panel);border:1px solid var(--line);border-radius:24px;padding:8px;backdrop-filter:blur(14px)}
 textarea{flex:1;min-width:0;background:none;border:0;color:var(--fg);font:inherit;resize:none;max-height:140px;padding:6px 10px}
 #send{background:linear-gradient(90deg,var(--accent),var(--accent2));color:#07102a;border:0;font-weight:600;padding:9px 18px}
+textarea:focus-visible{outline:0}
+form:focus-within{border-color:var(--accent)}
+#panel{max-height:45vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;background:rgba(14,20,44,.94);border:1px solid var(--line);border-radius:18px;padding:10px}
+#panel div{display:flex;gap:6px}
+#panel .open{flex:1;min-width:0;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#panel .cur{border-color:var(--accent)}
+.copy{display:block;margin-top:8px;font-size:12px;padding:3px 10px;white-space:normal}
 .foot{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:12px;padding-block:8px 10px}
 </style>
 <style>body{margin:0}[hidden]{display:none!important}</style>
@@ -46,9 +53,11 @@ textarea{flex:1;min-width:0;background:none;border:0;color:var(--fg);font:inheri
     <span class="logo">next <b>IA</b></span>
     <button id="pick" type="button">Escolher fundo</button>
     <button id="reset" type="button" hidden>Fundo original</button>
+    <button id="list" type="button" aria-expanded="false">Conversas</button>
     <button id="new" type="button">Nova conversa</button>
     <input id="file" type="file" accept="image/*" hidden>
   </header>
+  <nav id="panel" aria-label="Conversas salvas" hidden></nav>
   <main id="chat" aria-live="polite">
     <div id="hero">
       <h1>next IA</h1>
@@ -99,21 +108,34 @@ $('reset').onclick=()=>{setBg('');try{localStorage.removeItem('nextia-bg')}catch
 
 /* chat */
 const chat=$('chat'),hero=$('hero'),q=$('q'),send=$('send');
-let hist=[],ctl=null;
+let ctl=null,convs=[],cur=null;
+try{const v=JSON.parse(localStorage.getItem('nextia-convs'));if(Array.isArray(v))convs=v.filter(c=>c&&Array.isArray(c.msgs))}catch(e){}
+function save(){try{localStorage.setItem('nextia-convs',JSON.stringify(convs.slice(0,30)));localStorage.setItem('nextia-cur',cur?.id||'')}catch(e){$('status').textContent='Não foi possível salvar: o navegador está sem espaço ou bloqueou.'}}
 const esc=s=>s.replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const md=s=>s.split(/```/).map((p,i)=>i%2?'<pre>'+esc(p.replace(/^[\w+-]*\n/,''))+'</pre>':esc(p).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>').replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/^#{1,4} (.*)$/gm,'<strong>$1</strong>')).join('');
+function copyButton(el,text){
+ const b=document.createElement('button');b.type='button';b.className='copy';b.textContent='Copiar';
+ b.onclick=async()=>{try{await navigator.clipboard.writeText(text);b.textContent='Copiado!'}catch(e){b.textContent='Não deu para copiar'}setTimeout(()=>b.textContent='Copiar',1500)};
+ el.append(b);
+}
 function add(cls,text){const d=document.createElement('div');d.className='m '+cls;d.textContent=text;chat.append(d);chat.scrollTop=chat.scrollHeight;return d}
 async function ask(text){
  text=text.trim();if(!text||ctl)return;
  const mine=ctl=new AbortController();send.textContent='Parar';
+ if(!cur)cur={id:Date.now().toString(36),title:text.slice(0,60),msgs:[]};
+ const conv=cur;
  hero.hidden=true;add('u',text);q.value='';q.style.height='';
  const out=add('a','Pensando…');
  try{
-  const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},signal:mine.signal,body:JSON.stringify({messages:[...hist.slice(-10),{role:'user',content:text}]})});
+  const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},signal:mine.signal,body:JSON.stringify({messages:[...conv.msgs.slice(-10),{role:'user',content:text}]})});
   const d=await r.json().catch(()=>({}));
   if(!r.ok||!d.text)throw new Error(d.error||'O servidor não respondeu (erro '+r.status+').');
   out.innerHTML=md(d.text);
-  if(ctl===mine)hist.push({role:'user',content:text},{role:'assistant',content:d.text});
+  if(ctl===mine){
+   copyButton(out,d.text);
+   conv.msgs.push({role:'user',content:text},{role:'assistant',content:d.text});
+   convs=[conv,...convs.filter(c=>c.id!==conv.id)].slice(0,30);save();draw_list();
+  }
  }catch(e){out.textContent=mine.signal.aborted?'Resposta interrompida.':e.message}
  if(ctl===mine){ctl=null;send.textContent='Enviar'}
  chat.scrollTop=chat.scrollHeight;
@@ -122,7 +144,26 @@ $('f').onsubmit=e=>{e.preventDefault();ctl?ctl.abort():ask(q.value)};
 q.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!ctl)ask(q.value)}};
 q.oninput=()=>{q.style.height='';q.style.height=q.scrollHeight+'px'};
 document.querySelectorAll('.sug button').forEach(b=>b.onclick=()=>ask(b.textContent));
-$('new').onclick=()=>{ctl?.abort();ctl=null;send.textContent='Enviar';hist=[];chat.querySelectorAll('.m').forEach(n=>n.remove());hero.hidden=false};
+function show(conv){
+ ctl?.abort();ctl=null;send.textContent='Enviar';cur=conv;
+ chat.querySelectorAll('.m').forEach(n=>n.remove());hero.hidden=!!conv;
+ for(const m of conv?.msgs||[]){const d=add(m.role==='user'?'u':'a',m.content);if(m.role!=='user'){d.innerHTML=md(m.content);copyButton(d,m.content)}}
+ chat.scrollTop=chat.scrollHeight;
+}
+function toggle(open){$('panel').hidden=!open;$('list').setAttribute('aria-expanded',open)}
+function draw_list(){
+ const panel=$('panel');panel.textContent=convs.length?'':'Nenhuma conversa salva ainda.';
+ for(const c of convs){
+  const row=document.createElement('div'),o=document.createElement('button'),x=document.createElement('button');
+  o.type=x.type='button';o.className='open'+(cur?.id===c.id?' cur':'');o.textContent=c.title;x.textContent='Apagar';
+  o.onclick=()=>{show(c);toggle(false);save()};
+  x.onclick=()=>{if(x.textContent==='Apagar'){x.textContent='Confirmar?';return}convs=convs.filter(k=>k!==c);if(cur?.id===c.id)show(null);save();draw_list()};
+  row.append(o,x);panel.append(row);
+ }
+}
+$('list').onclick=()=>{draw_list();toggle($('panel').hidden)};
+$('new').onclick=()=>{show(null);toggle(false);save()};
+try{const last=convs.find(c=>c.id===localStorage.getItem('nextia-cur'));if(last)show(last)}catch(e){}
 </script>
 </body>
 </html>
